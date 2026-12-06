@@ -36,7 +36,13 @@ builder.Services.AddOpenApi(options=>{
  });
 });
 builder.Services.AddCors(o=>o.AddDefaultPolicy(p=>p.WithOrigins(builder.Configuration.GetSection("FrontendOrigins").Get<string[]>()??[]).AllowAnyHeader().AllowAnyMethod()));
-builder.Services.AddRateLimiter(o=>{o.RejectionStatusCode=429;o.AddPolicy("auth",ctx=>RateLimitPartition.GetFixedWindowLimiter(ctx.Connection.RemoteIpAddress?.ToString()??"local",_=>new FixedWindowRateLimiterOptions{PermitLimit=20,Window=TimeSpan.FromMinutes(1),QueueLimit=0}));});
+var loginPermitLimit=Math.Clamp(builder.Configuration.GetValue("RateLimiting:LoginPermitLimit",60),20,1000);
+using var failedLoginLimiter=PartitionedRateLimiter.Create<string,string>(ip=>RateLimitPartition.GetFixedWindowLimiter(ip,_=>new FixedWindowRateLimiterOptions{PermitLimit=20,Window=TimeSpan.FromMinutes(1),QueueLimit=0}));
+builder.Services.AddRateLimiter(o=>{
+ o.RejectionStatusCode=429;
+ o.AddPolicy("auth",ctx=>RateLimitPartition.GetFixedWindowLimiter(ctx.Connection.RemoteIpAddress?.ToString()??"local",_=>new FixedWindowRateLimiterOptions{PermitLimit=20,Window=TimeSpan.FromMinutes(1),QueueLimit=0}));
+ o.AddPolicy("login",ctx=>RateLimitPartition.GetFixedWindowLimiter(ctx.Connection.RemoteIpAddress?.ToString()??"local",_=>new FixedWindowRateLimiterOptions{PermitLimit=loginPermitLimit,Window=TimeSpan.FromMinutes(1),QueueLimit=0}));
+});
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(o=>{
  o.TokenValidationParameters=new TokenValidationParameters{ValidateIssuer=true,ValidIssuer=issuer,ValidateAudience=true,ValidAudience=audience,ValidateIssuerSigningKey=true,IssuerSigningKey=signing,ValidateLifetime=true,ClockSkew=TimeSpan.Zero};
  o.Events=new JwtBearerEvents{OnTokenValidated=async context=>{
@@ -61,14 +67,20 @@ app.MapOpenApi();
 app.UseSwaggerUI(o=>{o.SwaggerEndpoint("/openapi/v1.json","ShopGiay API v1");o.DocumentTitle="ShopGiay API";});
 app.MapGet("/api/health",async(Db db)=>{await using var c=await db.Open();await Db.Rows(c,null,"SELECT 1 AS ok");return Results.Ok(new{status="ok",database="connected",environment=testMode?"test":"local"});}).WithTags("Health");
 var auth=app.MapGroup("/api/auth").WithTags("Auth");
-auth.MapPost("/login",async(LoginInput input,Db db,PasswordHasher<string> hasher)=>{
+auth.MapPost("/login",async(LoginInput input,Db db,PasswordHasher<string> hasher,HttpContext ctx)=>{
+ var ip=ctx.Connection.RemoteIpAddress?.ToString()??"local";
+ if(failedLoginLimiter.GetStatistics(ip)?.CurrentAvailablePermits==0)return Results.Problem(statusCode:429,title:"Quá nhiều lần xác thực thất bại. Vui lòng thử lại sau.");
  var username=Db.Clean(input.Username,150,"Tên đăng nhập").ToLowerInvariant();var password=Db.Password(input.Password);
  await using var c=await db.Open();var rows=await Db.Rows(c,null,"SELECT id,username,name,password_hash,role,active,token_version FROM users WHERE username=@u",("u",username));
- if(rows.Count==0||!Db.Flag(rows[0],"active")||hasher.VerifyHashedPassword(username,Db.Text(rows[0],"password_hash"),password)==PasswordVerificationResult.Failed)return Results.Problem(statusCode:401,title:"Sai tài khoản hoặc mật khẩu.");
+ if(rows.Count==0||!Db.Flag(rows[0],"active")||hasher.VerifyHashedPassword(username,Db.Text(rows[0],"password_hash"),password)==PasswordVerificationResult.Failed){
+  using var lease=failedLoginLimiter.AttemptAcquire(ip);
+  if(!lease.IsAcquired)return Results.Problem(statusCode:429,title:"Quá nhiều lần xác thực thất bại. Vui lòng thử lại sau.");
+  return Results.Problem(statusCode:401,title:"Sai tài khoản hoặc mật khẩu.");
+ }
  var u=rows[0];var expires=DateTime.UtcNow.AddMinutes(builder.Configuration.GetValue("Jwt:Minutes",60));
  var token=new JwtSecurityToken(issuer,audience,[new(ClaimTypes.NameIdentifier,Db.Id(u).ToString()),new(ClaimTypes.Name,Db.Text(u,"username")),new(ClaimTypes.Role,Db.Text(u,"role")),new("ver",Db.Id(u,"token_version").ToString())],expires:expires,signingCredentials:new SigningCredentials(signing,SecurityAlgorithms.HmacSha256));
  return Results.Ok(new{token=new JwtSecurityTokenHandler().WriteToken(token),expiresAt=expires,user=new{id=Db.Id(u),username=Db.Text(u,"username"),name=Db.Text(u,"name"),role=Db.Text(u,"role")}});
-}).RequireRateLimiting("auth");
+}).RequireRateLimiting("login");
 auth.MapPost("/register",async(RegisterInput x,Db db,PasswordHasher<string> h)=>{
  var email=Db.Email(x.Email,true);var name=Db.Clean(x.Name,100,"Họ tên");var phone=Db.Phone(x.Phone);var password=Db.Password(x.Password);var address=Db.Clean(x.Address,300,"Địa chỉ",false);
  await using var c=await db.Open();await using var tx=await c.BeginTransactionAsync();

@@ -10,14 +10,16 @@ public static class Variants{
   a.MapPost("",async(Db db,long id,VariantInput x)=>{
    var sku=Db.Clean(x.Sku,40,"SKU").ToUpperInvariant();if(!Regex.IsMatch(sku,@"^[A-Z0-9_-]+$")||x.Stock<0)throw new ApiError(400,"SKU hoặc tồn kho không hợp lệ.");
    var size=Db.Clean(x.Size,20,"Size");var color=Db.Clean(x.Color,50,"Màu sắc");
-   await using var c=await db.Open();await using var tx=await c.BeginTransactionAsync();
+   // The product row is the per-product mutex; READ COMMITTED avoids cross-product gap locks on empty variant ranges.
+   await using var c=await db.Open();await using var tx=await c.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
    var p=await Lock(c,tx,id);var allocated=await Allocated(c,tx,id);
    if(x.Stock>Db.Id(p,"stock")-allocated)throw new ApiError(409,"Không đủ tồn kho chưa phân bổ.");
    var vid=await Db.Insert(c,tx,"INSERT INTO product_variants(product_id,sku,size,color,stock,active) VALUES(@p,@s,@z,@c,@q,@a)",("p",id),("s",sku),("z",size),("c",color),("q",x.Stock),("a",x.Active??true));await tx.CommitAsync();return Results.Created($"/api/admin/products/{id}/variants",new{id=vid,productId=id,sku,size,color,stock=x.Stock});
   }).RequireAuthorization("Admin");
   a.MapPatch("/{variantId:long}/allocate",async(Db db,long id,long variantId,AllocationInput x)=>{
    if(x.Quantity==0)throw new ApiError(400,"Số lượng phân bổ không được bằng 0.");
-   await using var c=await db.Open();await using var tx=await c.BeginTransactionAsync();
+   // The product row is the per-product mutex; READ COMMITTED avoids cross-product gap locks on empty variant ranges.
+   await using var c=await db.Open();await using var tx=await c.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
    var p=await Lock(c,tx,id);var variant=await Find(c,tx,id,variantId);var allocated=await Allocated(c,tx,id);var next=Db.Id(variant,"stock")+x.Quantity;
    if(next<0||next>int.MaxValue||allocated+x.Quantity>Db.Id(p,"stock"))throw new ApiError(409,"Tồn kho phân bổ không hợp lệ.");
    await Db.Exec(c,tx,"UPDATE product_variants SET stock=@s WHERE id=@v",("s",next),("v",variantId));await tx.CommitAsync();return Results.Ok(new{id=variantId,stock=next});
