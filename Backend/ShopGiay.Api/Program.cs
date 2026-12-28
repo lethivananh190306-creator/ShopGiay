@@ -65,7 +65,7 @@ app.Use(async(ctx,next)=>{
 app.UseCors();app.UseRateLimiter();app.UseAuthentication();app.UseAuthorization();
 app.MapOpenApi();
 app.UseSwaggerUI(o=>{o.SwaggerEndpoint("/openapi/v1.json","ShopGiay API v1");o.DocumentTitle="ShopGiay API";});
-app.MapGet("/api/health",async(Db db)=>{await using var c=await db.Open();await Db.Rows(c,null,"SELECT 1 AS ok");return Results.Ok(new{status="ok",database="connected",environment=testMode?"test":"local"});}).WithTags("Health");
+app.MapGet("/api/health",async(Db db)=>{await using var c=await db.Open();await Db.Rows(c,null,"SELECT 1 AS ok");return Results.Ok(new{status="ok",database="connected",environment=testMode?"test":"local",loginPermitLimit});}).WithTags("Health");
 var auth=app.MapGroup("/api/auth").WithTags("Auth");
 auth.MapPost("/login",async(LoginInput input,Db db,PasswordHasher<string> hasher,HttpContext ctx)=>{
  var ip=ctx.Connection.RemoteIpAddress?.ToString()??"local";

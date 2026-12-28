@@ -24,8 +24,10 @@ function installOperationsUI(){
     return heading(c.title,c.desc,isAdmin()?btn("ops-new",c.add):"")+`<div class="stats ops-stats">${summary.map(([l,n])=>`<div class="stat"><div class="stat-top">${esc(l)}${icon(c.icon)}</div><strong>${n}</strong><small>Hồ sơ trong phân hệ</small></div>`).join("")}</div><p class="note ops-note">${esc(c.hint)}</p><section class="card"><div class="card-header"><div><h2>Danh sách ${esc(c.title.toLowerCase())}</h2><p>Quản lý và theo dõi toàn bộ hồ sơ</p></div><span class="badge">${all.length} hồ sơ</span></div>${toolbar("Mã, tên hoặc thông tin",options.map(s=>option(s,label(k,s))).join(""))}${table(["Mã hồ sơ",...c.cols.map(x=>x[1]),"Trạng thái","Thao tác"],pg.rows.map(row=>`<tr><td><strong>${esc(row.code)}</strong><small class="ops-sub">${esc(date(row.createdAt))}</small></td>${c.cols.map(([key])=>`<td>${esc(display(key,row[key]))}</td>`).join("")}<td>${badgeFor(k,statusOf(k,row))}</td><td>${button("ops-detail","Chi tiết",row.id)}${isAdmin()&&k==="suppliers"?button("ops-edit","Sửa",row.id):""}</td></tr>`))}${pg.footer}</section>`;
   }
   const choices=(items,placeholder)=>[["",placeholder],...items];
-  function edit(k,id){
+  async function edit(k,id){
     if(!isAdmin())return;
+    if(k==='receipts')await Promise.all([AdminApi.ensure(db,['suppliers']),AdminApi.loadOptionVariants(db)]);
+    else if(['payments','deliveries','warranties','returns'].includes(k))await AdminApi.ensure(db,['orders',...(['warranties','returns'].includes(k)?['products']:[])]);
     const c=config[k],row=id?O.find(db,k,id):{},f=(l,n,t="text",extra="required maxlength=\"150\"")=>field(l,n,row?.[n]??"",t,extra);
     const orders=()=>selectField("Đơn hàng đã xác nhận *","orderId",choices(db.orders.filter(o=>o.status==="confirmed").map(o=>[o.id,o.code+" · "+money(o.total)]),"Chọn đơn hàng"),"");
     const products=()=>selectField("Sản phẩm *","productId",choices(k==="receipts"?AdminApi.options(db):db.products.map(p=>[p.id,p.code+" · "+p.name]),"Chọn sản phẩm"),"");
@@ -45,7 +47,7 @@ function installOperationsUI(){
     }
     if(["warranties","returns"].includes(k)){
       const form=document.querySelector("#edit-form"),os=form.elements.orderId,ps=form.elements.productId;
-      const refresh=()=>{const o=db.orders.find(x=>x.id===os.value);ps.innerHTML='<option value="">Chọn sản phẩm</option>'+((o?.items||[]).map(x=>`<option value="${esc(ShopApi.lineKey(x.productId,x.variantId))}">${esc(x.code+" · "+x.name+(x.sku?" · "+x.sku:"")+" · SL "+x.quantity)}</option>`).join(""));};os.addEventListener("change",refresh);refresh();
+      const refresh=async()=>{const selected=os.value;ps.disabled=true;ps.innerHTML='<option value="">'+(selected?'Đang tải sản phẩm…':'Chọn sản phẩm')+'</option>';try{if(!selected)return;const o=await AdminApi.orderDetail(db,selected);if(!ps.isConnected||os.value!==selected)return;ps.innerHTML='<option value="">Chọn sản phẩm</option>'+o.items.map(x=>`<option value="${esc(ShopApi.lineKey(x.productId,x.variantId))}">${esc(x.code+" · "+x.name+(x.sku?" · "+x.sku:"")+" · SL "+x.quantity)}</option>`).join("");}catch(err){if(ps.isConnected&&os.value===selected){ps.innerHTML='<option value="">Không tải được sản phẩm</option>';toast(err.message);}}finally{if(ps.isConnected&&os.value===selected)ps.disabled=!selected;}};os.addEventListener("change",refresh);refresh();
     }
   }
   function detail(k,id){
