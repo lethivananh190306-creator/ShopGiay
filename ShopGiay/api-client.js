@@ -20,7 +20,9 @@ function ids(row){const r={...row};for(const k of Object.keys(r)){if((k==='id'||
 api.ids=ids;
 api.products=async role=>{let rows=[],page=1;for(;;){const v=await request('GET',(role?'/api/admin/products':'/api/products')+'?page='+page+'&pageSize=100',undefined,role);rows.push(...v.items.map(ids));if(rows.length>=v.total||!v.items.length)return rows;page++;if(page>100)throw Error('Danh sách vượt giới hạn tải giao diện.');}};
 api.order=o=>({...ids(o),shipping:{name:o.name,phone:o.phone,email:o.email,address:o.address},items:(o.items||[]).map(ids)});
-api.orders=async role=>{const path=role==='admin'?'/api/admin/orders':'/api/orders';const list=await request('GET',path,undefined,role);let result=[];for(let i=0;i<list.length;i+=8)result.push(...await Promise.all(list.slice(i,i+8).map(async o=>api.order(await request('GET',path+'/'+o.id,undefined,role)))));return result;};
+api.orderList=async role=>(await request('GET',role==='admin'?'/api/admin/orders':'/api/orders',undefined,role)).map(api.order);
+api.orderDetail=async(role,id)=>api.order(await request('GET',(role==='admin'?'/api/admin/orders':'/api/orders')+'/'+encodeURIComponent(id),undefined,role));
+api.orders=async role=>{const list=await api.orderList(role);let result=[];for(let i=0;i<list.length;i+=8)result.push(...await Promise.all(list.slice(i,i+8).map(o=>api.orderDetail(role,o.id))));return result;};
 api.variants=async(productId,role)=> (await request('GET',(role?'/api/admin/products/':'/api/products/')+productId+'/variants',undefined,role)).map(ids);
 api.num=v=>v===null||v===undefined||v===''?null:Number(v);
 api.line=(key,quantity)=>{const [p,v]=String(key).split(':');return {productId:Number(p),variantId:v?Number(v):null,quantity:Number(quantity)};};

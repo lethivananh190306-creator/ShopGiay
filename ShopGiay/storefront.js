@@ -937,10 +937,24 @@
     async function refreshCart(){cart=(await call('GET','cart')).map(x=>({...A.ids(x),actualProductId:String(x.productId),productId:lineKey(x.productId,x.variantId)}));emitStateChange('cart');}
     async function refreshWishlist(){wishes=(await call('GET','wishlist')).map(A.ids);emitStateChange('wishlist');}
     async function refreshAccount(){account=A.ids(await call('GET','profile'));const me=A.ids(await A.request('GET','/api/auth/me',undefined,role));account.id=me.id;model.customers=[account];}
-    async function refreshOrders(){model.orders=(await A.orders(role)).map(o=>({...o,customerAccountId:account.id}));}
+    const pageName=()=>location.pathname.split('/').pop()||'home.html';
+    async function refreshOrders(){
+      const page=pageName();
+      let rows=[];
+      if(page==='orders.html')rows=await A.orders(role);
+      else if(page==='account.html')rows=await A.orderList(role);
+      else if(['order-detail.html','order-success.html'].includes(page)){
+        const id=new URLSearchParams(location.search).get('id');
+        if(id&&/^\d+$/.test(id)){try{rows=[await A.orderDetail(role,id)];}catch(e){if(![403,404].includes(e.status))throw e;}}
+      }
+      model.orders=rows.map(o=>({...o,customerAccountId:account.id}));
+    }
     async function refresh(){
-      failure=null;model.products=await A.products();account=null;cart=[];wishes=[];messages=[];model.orders=[];model.customers=[];
-      if(A.get(role)){try{await refreshAccount();await Promise.all([refreshCart(),refreshWishlist(),refreshOrders(),call('GET','contacts').then(x=>messages=x.map(A.ids))]);}catch(e){if(e.status!==401)throw e;A.set(role,null);account=null;cart=[];wishes=[];messages=[];model.orders=[];model.customers=[];}}
+      failure=null;const page=pageName();model.products=[];account=null;cart=[];wishes=[];messages=[];model.orders=[];model.customers=[];
+      const needsCatalog=['home.html','product.html','cart.html','checkout.html','wishlist.html'].includes(page);
+      const catalog=needsCatalog?A.products().then(rows=>{model.products=rows;}):Promise.resolve();
+      const session=A.get(role)?(async()=>{try{await refreshAccount();await Promise.all([refreshCart(),refreshWishlist(),refreshOrders()]);}catch(e){if(e.status!==401)throw e;A.set(role,null);account=null;cart=[];wishes=[];messages=[];model.orders=[];model.customers=[];}})():Promise.resolve();
+      await Promise.all([catalog,session]);
     }
     const requireCustomer=()=>{if(!account){location.href='login.html?next='+encodeURIComponent(location.pathname.split('/').pop()+location.search);throw Error('Vui lòng đăng nhập tài khoản khách.');}};
     remoteReady=refresh().catch(e=>{failure=e;});
